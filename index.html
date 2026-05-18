@@ -1,0 +1,338 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes">
+    <title>设备生产统计 · Vercel+Supabase</title>
+    <!-- 引入 Supabase SDK -->
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+    <style>
+        * { box-sizing: border-box; }
+        body { background: #f0f4f8; margin: 0; padding: 16px; font-family: system-ui, -apple-system, sans-serif; }
+        .container { max-width: 1200px; margin: 0 auto; background: white; border-radius: 28px; padding: 20px; box-shadow: 0 4px 12px rgba(0,0,0,0.05); }
+        h1 { font-size: 1.6rem; margin: 0 0 8px; }
+        .card { background: #f9fafb; border-radius: 20px; padding: 16px; margin-bottom: 24px; }
+        .form-grid { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end; }
+        .input-group { flex: 1; min-width: 140px; }
+        .input-group label { font-size: 0.7rem; font-weight: 600; display: block; margin-bottom: 4px; color: #1e293b; }
+        input, select { width: 100%; padding: 10px; border-radius: 12px; border: 1px solid #cbd5e1; font-size: 0.9rem; }
+        button { padding: 10px 20px; border-radius: 40px; border: none; background: #e2e8f0; cursor: pointer; font-weight: 500; transition: 0.2s; }
+        button.primary { background: #3b82f6; color: white; }
+        button.primary:hover { background: #2563eb; }
+        .table-wrapper { overflow-x: auto; margin-top: 16px; }
+        table { width: 100%; border-collapse: collapse; min-width: 600px; }
+        th, td { padding: 12px 8px; text-align: left; border-bottom: 1px solid #e2e8f0; }
+        th { background: #f8fafc; font-weight: 600; }
+        .device-badge { background: #eef2ff; padding: 4px 10px; border-radius: 30px; font-size: 0.8rem; display: inline-block; }
+        .action-buttons button { padding: 4px 12px; font-size: 0.75rem; margin: 0 4px; background: white; border: 1px solid #cbd5e1; }
+        .status { margin-top: 16px; font-size: 0.85rem; color: #2c3e66; }
+        footer { margin-top: 24px; text-align: center; font-size: 0.7rem; color: #6c757d; }
+        @media (max-width: 700px) { .form-grid { flex-direction: column; } }
+    </style>
+</head>
+<body>
+<div class="container">
+    <h1>📊 十一台设备生产日志</h1>
+    <div class="card">
+        <div class="form-grid">
+            <div class="input-group"><label>📅 日期</label><input type="date" id="date" /></div>
+            <div class="input-group"><label>⚙️ 设备</label><select id="device"></select></div>
+            <div class="input-group"><label>🔧 产品</label><input type="text" id="product" placeholder="产品名称" /></div>
+            <div class="input-group"><label>👤 操作员</label><input type="text" id="operator" placeholder="姓名" /></div>
+            <button id="saveBtn" class="primary">➕ 添加记录</button>
+            <button id="cancelBtn" style="display:none;">取消编辑</button>
+        </div>
+    </div>
+    <div style="display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 20px;">
+        <input type="date" id="filterDate" placeholder="按日期筛选" />
+        <select id="filterDevice"><option value="all">全部设备</option></select>
+        <button id="clearFilter">🧹 清除筛选</button>
+        <button id="exportBtn">📎 导出 CSV</button>
+        <button id="resetBtn">🔄 重置示例数据</button>
+    </div>
+    <div class="table-wrapper">
+        <table>
+            <thead>
+                <tr><th>设备</th><th>日期</th><th>产品</th><th>操作员</th><th>操作</th></tr>
+            </thead>
+            <tbody id="tableBody"><tr><td colspan="5">加载中...</td></tr></tbody>
+        </table>
+    </div>
+    <div class="status" id="statusMsg">✅ 就绪</div>
+    <footer>数据存储在 Supabase 云端 · 所有成员实时共享</footer>
+</div>
+
+<script>
+    // ========== 请替换成你的 Supabase 信息 ==========
+    const SUPABASE_URL = 'https://ibdfpmsgnnocphtwxpfv.supabase.co';        // 例如 'https://xxxxx.supabase.co'
+    const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImliZGZwbXNnbm5vY3BodHd4cGZ2Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzkwNzkyMTQsImV4cCI6MjA5NDY1NTIxNH0.wwGrVjy2HtdbEaC7juwoB6IwtrDUbgv5EF_qU2U25Kk';
+    // =============================================
+
+    // 初始化 Supabase 客户端（仅一次）
+    const supabase = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+    
+    // 设备列表（01-11）
+    const DEVICES = Array.from({ length: 11 }, (_, i) => `设备${String(i+1).padStart(2,'0')}`);
+    
+    let allRecords = [];
+    let editId = null;
+    let filterDevice = "all";
+    let filterDate = "";
+
+    // DOM 元素
+    const dateInput = document.getElementById('date');
+    const deviceSelect = document.getElementById('device');
+    const productInput = document.getElementById('product');
+    const operatorInput = document.getElementById('operator');
+    const saveBtn = document.getElementById('saveBtn');
+    const cancelBtn = document.getElementById('cancelBtn');
+    const filterDateInput = document.getElementById('filterDate');
+    const filterDeviceSelect = document.getElementById('filterDevice');
+    const clearFilterBtn = document.getElementById('clearFilter');
+    const exportBtn = document.getElementById('exportBtn');
+    const resetBtn = document.getElementById('resetBtn');
+    const tableBody = document.getElementById('tableBody');
+    const statusMsg = document.getElementById('statusMsg');
+
+    function showStatus(msg, isError = false) {
+        statusMsg.innerHTML = `${isError ? '❌' : '✅'} ${msg}`;
+        setTimeout(() => {
+            if (statusMsg.innerHTML.includes(msg)) statusMsg.innerHTML = '✅ 就绪';
+        }, 3000);
+    }
+
+    function initDeviceDropdowns() {
+        deviceSelect.innerHTML = '<option value="">-- 选择设备 --</option>';
+        DEVICES.forEach(d => deviceSelect.appendChild(new Option(d, d)));
+        filterDeviceSelect.innerHTML = '<option value="all">全部设备</option>';
+        DEVICES.forEach(d => filterDeviceSelect.appendChild(new Option(d, d)));
+    }
+
+    function setDefaultDate() {
+        if (!dateInput.value) {
+            dateInput.value = new Date().toISOString().slice(0, 10);
+        }
+    }
+
+    async function loadRecords() {
+        showStatus('加载中...');
+        try {
+            const { data, error } = await supabase
+                .from('production_records')
+                .select('*')
+                .order('date', { ascending: false });
+            if (error) throw error;
+            allRecords = data || [];
+            renderTable();
+            showStatus(`已加载 ${allRecords.length} 条记录`);
+        } catch (err) {
+            console.error(err);
+            showStatus('加载失败: ' + err.message, true);
+            allRecords = [];
+            renderTable();
+        }
+    }
+
+    function getFiltered() {
+        let filtered = [...allRecords];
+        if (filterDevice !== 'all') filtered = filtered.filter(r => r.device === filterDevice);
+        if (filterDate) filtered = filtered.filter(r => r.date === filterDate);
+        return filtered;
+    }
+
+    function renderTable() {
+        const filtered = getFiltered();
+        if (filtered.length === 0) {
+            tableBody.innerHTML = '<tr><td colspan="5">暂无数据，请添加记录</td></tr>';
+            return;
+        }
+        let html = '';
+        filtered.forEach(rec => {
+            html += `
+                <tr>
+                    <td><span class="device-badge">${escapeHtml(rec.device)}</span></td>
+                    <td>${escapeHtml(rec.date)}</td>
+                    <td><strong>${escapeHtml(rec.product)}</strong></td>
+                    <td>${escapeHtml(rec.operator)}</td>
+                    <td class="action-buttons">
+                        <button onclick="startEdit(${rec.id})">✏️</button>
+                        <button onclick="deleteRecord(${rec.id})">🗑️</button>
+                    </td>
+                </tr>
+            `;
+        });
+        tableBody.innerHTML = html;
+    }
+
+    function escapeHtml(str) {
+        if (!str) return '';
+        return str.replace(/[&<>]/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[m]));
+    }
+
+    window.startEdit = function(id) {
+        const rec = allRecords.find(r => r.id === id);
+        if (!rec) return;
+        editId = id;
+        deviceSelect.value = rec.device;
+        dateInput.value = rec.date;
+        productInput.value = rec.product;
+        operatorInput.value = rec.operator;
+        saveBtn.innerText = '✏️ 更新记录';
+        cancelBtn.style.display = 'inline-block';
+    };
+
+    window.deleteRecord = async function(id) {
+        if (!confirm('确定删除这条记录吗？')) return;
+        try {
+            const { error } = await supabase.from('production_records').delete().eq('id', id);
+            if (error) throw error;
+            await loadRecords();
+            if (editId === id) resetEditMode();
+            showStatus('删除成功');
+        } catch (err) {
+            showStatus('删除失败: ' + err.message, true);
+        }
+    };
+
+    function resetEditMode() {
+        editId = null;
+        saveBtn.innerText = '➕ 添加记录';
+        cancelBtn.style.display = 'none';
+        productInput.value = '';
+        operatorInput.value = '';
+        deviceSelect.value = '';
+        setDefaultDate();
+    }
+
+    async function saveRecord() {
+        const device = deviceSelect.value;
+        const date = dateInput.value;
+        const product = productInput.value.trim();
+        const operator = operatorInput.value.trim();
+        if (!device || !date || !product || !operator) {
+            alert('请完整填写所有字段');
+            return;
+        }
+
+        if (editId !== null) {
+            // 更新
+            try {
+                const { error } = await supabase
+                    .from('production_records')
+                    .update({ device, date, product, operator })
+                    .eq('id', editId);
+                if (error) throw error;
+                await loadRecords();
+                resetEditMode();
+                showStatus('更新成功');
+            } catch (err) {
+                showStatus('更新失败: ' + err.message, true);
+            }
+        } else {
+            // 新增
+            const id = Date.now();
+            try {
+                const { error } = await supabase
+                    .from('production_records')
+                    .insert([{ id, device, date, product, operator }]);
+                if (error) throw error;
+                await loadRecords();
+                productInput.value = '';
+                operatorInput.value = '';
+                showStatus('添加成功');
+            } catch (err) {
+                showStatus('添加失败: ' + err.message, true);
+            }
+        }
+    }
+
+    async function resetSampleData() {
+        if (!confirm('重置示例会清空所有现有数据，确定吗？')) return;
+        const today = new Date().toISOString().slice(0, 10);
+        const yesterday = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+        const samples = [
+            ["设备01", today, "精密齿轮", "张明"], ["设备01", today, "传动轴", "李芳"], ["设备02", today, "外壳组件", "王建"],
+            ["设备03", today, "PCB主板", "赵雪"], ["设备04", yesterday, "散热模组", "孙志"], ["设备05", today, "电机转子", "周琳"],
+            ["设备05", yesterday, "电机定子", "周琳"], ["设备06", today, "液压阀体", "吴翰"], ["设备07", yesterday, "传感器外壳", "郑秋"],
+            ["设备08", today, "连接器端子", "林文"], ["设备09", yesterday, "轴承套圈", "郭峰"], ["设备10", today, "钣金支架", "唐雅"],
+            ["设备11", yesterday, "紧固件", "沈涛"], ["设备03", yesterday, "电源模块", "赵雪"], ["设备02", yesterday, "线束总成", "王建"]
+        ];
+        try {
+            // 删除所有现有数据
+            const { error: delError } = await supabase.from('production_records').delete().neq('id', 0);
+            if (delError) throw delError;
+            // 插入示例数据
+            const records = samples.map((item, idx) => ({
+                id: Date.now() + idx,
+                device: item[0],
+                date: item[1],
+                product: item[2],
+                operator: item[3]
+            }));
+            const { error: insError } = await supabase.from('production_records').insert(records);
+            if (insError) throw insError;
+            await loadRecords();
+            resetEditMode();
+            filterDevice = "all";
+            filterDate = "";
+            filterDateInput.value = "";
+            filterDeviceSelect.value = "all";
+            showStatus('已重置示例数据');
+        } catch (err) {
+            showStatus('重置失败: ' + err.message, true);
+        }
+    }
+
+    function applyFilters() {
+        filterDevice = filterDeviceSelect.value;
+        filterDate = filterDateInput.value;
+        renderTable();
+    }
+
+    function clearFilters() {
+        filterDevice = "all";
+        filterDate = "";
+        filterDateInput.value = "";
+        filterDeviceSelect.value = "all";
+        renderTable();
+    }
+
+    function exportCSV() {
+        const filtered = getFiltered();
+        if (filtered.length === 0) {
+            alert('无数据可导出');
+            return;
+        }
+        let csv = "设备,日期,加工产品,操作人员\n";
+        filtered.forEach(r => {
+            csv += `"${r.device}","${r.date}","${r.product}","${r.operator}"\n`;
+        });
+        const blob = new Blob(["\uFEFF" + csv], { type: 'text/csv' });
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = '设备生产统计.csv';
+        a.click();
+        URL.revokeObjectURL(a.href);
+    }
+
+    async function init() {
+        // 检查密钥是否已替换
+        if (SUPABASE_URL === 'YOUR_SUPABASE_URL' || SUPABASE_ANON_KEY === 'YOUR_SUPABASE_ANON_KEY') {
+            statusMsg.innerHTML = '❌ 请先在代码中填写正确的 Supabase URL 和 anon key';
+            return;
+        }
+        initDeviceDropdowns();
+        setDefaultDate();
+        await loadRecords();
+        saveBtn.addEventListener('click', saveRecord);
+        cancelBtn.addEventListener('click', resetEditMode);
+        clearFilterBtn.addEventListener('click', clearFilters);
+        filterDateInput.addEventListener('change', applyFilters);
+        filterDeviceSelect.addEventListener('change', applyFilters);
+        exportBtn.addEventListener('click', exportCSV);
+        resetBtn.addEventListener('click', resetSampleData);
+    }
+    init();
+</script>
+</body>
+</html>
